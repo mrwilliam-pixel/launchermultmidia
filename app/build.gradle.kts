@@ -9,8 +9,8 @@ android {
         applicationId = "com.meucarro.launcher"
         minSdk = 21
         targetSdk = 33
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -18,4 +18,7 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
 }
-dependencies { implementation("androidx.core:core-ktx:1.13.1") }
+dependencies {
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("org.osmdroid:osmdroid-android:6.1.18")
+}

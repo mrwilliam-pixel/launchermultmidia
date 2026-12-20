@@ -1,9 +1,16 @@
-COMO GERAR O APK (sem instalar nada)
-1. Crie uma conta gratuita em github.com e um repositório novo (pode ser privado).
-2. Extraia este zip e envie TODO o conteúdo para o repositório (Add file > Upload files).
-   Importante: a pasta oculta ".github" também precisa ir junto.
-3. Abra a aba "Actions". A compilação roda sozinha (3 a 6 minutos).
-4. Clique na execução concluída e baixe "MeuPainel-apk" no final da página.
-5. Extraia o zip baixado, copie o .apk para um pendrive e instale na multimídia.
-6. Aperte o botão Home da multimídia e escolha "Meu Painel" como launcher padrão.
-Se a compilação falhar, copie a mensagem de erro da aba Actions e mande para o Claude.
+ATUALIZANDO O APP (versão 0.2)
+1. Extraia este zip, entre na pasta CarLauncher, selecione TUDO (Ctrl+A) e arraste para o GitHub
+   (Add file > Upload files). Os arquivos de mesmo nome são substituídos. Commit changes.
+2. Espere a compilação (aba Actions) e baixe o MeuPainel-apk.
+3. IMPORTANTE: DESINSTALE o Meu Painel antigo da multimídia antes de instalar o novo.
+   (Cada compilação do GitHub usa uma assinatura diferente, então não dá para instalar por cima.)
+
+FOTO DO SEU CARRO (opcional)
+O app desenha um hatch parecido com o Fit. Para usar uma foto, de preferência um PNG com fundo
+transparente, vista lateral ou 3/4: renomeie para carro.png e envie para a pasta
+app/src/main/res/drawable-nodpi/ do repositório (Add file > Create new file, nome
+app/src/main/res/drawable-nodpi/placeholder.txt cria a pasta; depois envie o carro.png nela).
+
+MODO MAPA
+Botão "Mapa" no topo: metade da tela com as informações do carro e metade com o mapa e sua posição.
+Precisa de internet na multimídia (para baixar o mapa) e GPS ligado.

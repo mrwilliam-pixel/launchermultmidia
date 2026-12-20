@@ -7,6 +7,9 @@ import android.bluetooth.BluetoothAdapter
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
@@ -14,18 +17,28 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextClock
 import android.widget.TextView
 import android.widget.Toast
+import org.osmdroid.config.Configuration as OsmConfig
+import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.util.GeoPoint
+import org.osmdroid.views.MapView
+import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.TilesOverlay
+import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.UUID
 
 class MainActivity : Activity() {
-    // Ajuste para o seu motor (usado só no consumo estimado quando o carro não tem sensor MAF)
-    private val CILINDRADA_L = 1.0f
+    private val NOME_CARRO = "Honda Fit 2005"
+    // Usados só no consumo estimado quando o carro não tem sensor MAF
+    private val CILINDRADA_L = 1.4f
     private val EFICIENCIA_VOLUMETRICA = 0.8f
     private val RELACAO_AR_COMBUSTIVEL = 13.5f
     private val DENSIDADE_G_POR_L = 750f
@@ -33,16 +46,32 @@ class MainActivity : Activity() {
     private val SPP = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     private val ciano = Color.parseColor("#35C8FF")
     private val suave = Color.parseColor("#7F98C0")
+    private val verde = Color.parseColor("#3FE08F")
+
     private lateinit var status: TextView
-    private lateinit var viagem: TextView
-    private lateinit var gTemp: GaugeView
-    private lateinit var gRpm: GaugeView
-    private lateinit var gVel: GaugeView
-    private lateinit var gBat: GaugeView
-    private lateinit var gCons: GaugeView
+    private lateinit var cTemp: MetricCard
+    private lateinit var cRpm: MetricCard
+    private lateinit var cVel: MetricCard
+    private lateinit var cBat: MetricCard
+    private lateinit var cTrip: MetricCard
+    private lateinit var cCons: MetricCard
+    private var statusAtual = "OBD2 desconectado"
+    private var modoMapa = false
+    private var ultimosDados: Dados? = null
     private var km = 0f
     private var ultimo = 0L
-    private val obd = ObdClient({ d -> runOnUiThread { atualizar(d) } }, { s -> runOnUiThread { mudarStatus(s) } })
+    private var mapa: MapView? = null
+    private var marcador: Marker? = null
+    private var zoomFeito = false
+    private var lm: LocationManager? = null
+    private val obd = ObdClient({ d -> runOnUiThread { acumular(d); exibir(d) } }, { s -> runOnUiThread { mudarStatus(s) } })
+
+    private val ouvinte = object : LocationListener {
+        override fun onLocationChanged(l: Location) { posicao(l) }
+        override fun onStatusChanged(p: String?, s: Int, e: Bundle?) {}
+        override fun onProviderEnabled(p: String) {}
+        override fun onProviderDisabled(p: String) {}
+    }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -51,41 +80,70 @@ class MainActivity : Activity() {
         setBackgroundColor(Color.parseColor("#0B1A33")); setOnClickListener { acao() }
     }
 
-    private fun gauge(label: String, unit: String, min: Float, max: Float, dec: Int) = GaugeView(this).also {
-        it.label = label; it.unit = unit; it.min = min; it.max = max; it.decimals = dec
-    }
+    private fun card(label: String, unit: String, dec: Int) = MetricCard(this).also { it.label = label; it.unit = unit; it.decimals = dec }
 
     private fun peso(v: View, w: Float, horizontal: Boolean): View {
         val lp = if (horizontal) LinearLayout.LayoutParams(0, MATCH_PARENT, w) else LinearLayout.LayoutParams(MATCH_PARENT, 0, w)
         lp.setMargins(dp(4), dp(4), dp(4), dp(4)); v.layoutParams = lp; return v
     }
 
+    private fun coluna(vararg v: View) = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; v.forEach { addView(peso(it, 1f, false)) } }
+    private fun linha(vararg v: View) = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; v.forEach { addView(peso(it, 1f, true)) } }
+
+    private fun carroView(): View {
+        val id = resources.getIdentifier("carro", "drawable", packageName)
+        return if (id != 0) ImageView(this).apply { setImageResource(id); scaleType = ImageView.ScaleType.FIT_CENTER } else CarView(this)
+    }
+
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        gTemp = gauge("Motor", "°C", 40f, 130f, 0)
-        gRpm = gauge("Giro", "rpm", 0f, 8000f, 0)
-        gVel = gauge("Velocidade", "km/h", 0f, 200f, 0)
-        gBat = gauge("Bateria", "V", 10f, 16f, 1)
-        gCons = gauge("Consumo", "km/L", 0f, 25f, 1)
+        OsmConfig.getInstance().apply {
+            userAgentValue = packageName
+            osmdroidBasePath = File(cacheDir, "osm")
+            osmdroidTileCache = File(cacheDir, "osm/tiles")
+        }
+        montar()
+    }
+
+    private fun montar() {
+        pararLocalizacao(); mapa?.onDetach(); mapa = null; marcador = null; zoomFeito = false
+        cTemp = card("Motor", "°C", 0); cRpm = card("Giro", "rpm", 0); cVel = card("Velocidade", "km/h", 0)
+        cBat = card("Bateria", "V", 1); cTrip = card("Trajeto hoje", "km", 1); cCons = card("Consumo", "km/L", 1)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#060D1C")); setPadding(dp(14), dp(8), dp(14), dp(8))
         }
+        status = TextView(this).apply { text = statusAtual; textSize = 16f; setTextColor(corStatus(statusAtual)) }
         val topo = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        topo.addView(TextClock(this).apply { format12Hour = "HH:mm"; format24Hour = "HH:mm"; textSize = 38f; setTextColor(Color.WHITE) })
-        status = TextView(this).apply { text = "OBD2 desconectado"; textSize = 16f; setTextColor(suave); setPadding(dp(18), 0, dp(18), 0) }
-        viagem = TextView(this).apply { text = "Trajeto: 0,0 km"; textSize = 16f; setTextColor(suave) }
-        topo.addView(status); topo.addView(viagem)
-        topo.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        topo.addView(botao("Conectar OBD2") { escolherAdaptador() })
+        topo.addView(LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; addView(status) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        topo.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+            addView(TextClock(this@MainActivity).apply { format12Hour = "HH:mm"; format24Hour = "HH:mm"; textSize = 40f; setTextColor(Color.WHITE) })
+            addView(TextClock(this@MainActivity).apply { format12Hour = "EEEE, d 'de' MMMM"; format24Hour = "EEEE, d 'de' MMMM"; textSize = 14f; setTextColor(suave) })
+        })
+        topo.addView(LinearLayout(this).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            addView(botao(if (modoMapa) "Painel" else "Mapa") { modoMapa = !modoMapa; montar() })
+            addView(botao("Conectar OBD2") { escolherAdaptador() })
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         root.addView(topo)
 
         val meio = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val esq = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        esq.addView(peso(gTemp, 1f, false)); esq.addView(peso(gRpm, 1f, false))
-        val dir = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        dir.addView(peso(gBat, 1f, false)); dir.addView(peso(gCons, 1f, false))
-        meio.addView(peso(esq, 1f, true)); meio.addView(peso(gVel, 1.5f, true)); meio.addView(peso(dir, 1f, true))
+        if (!modoMapa) {
+            val centro = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            centro.addView(peso(carroView(), 1f, false))
+            centro.addView(TextView(this).apply { text = NOME_CARRO; textSize = 20f; gravity = Gravity.CENTER; setTextColor(Color.WHITE) })
+            meio.addView(peso(coluna(cTemp, cRpm, cVel), 1f, true))
+            meio.addView(peso(centro, 1.7f, true))
+            meio.addView(peso(coluna(cBat, cTrip, cCons), 1f, true))
+        } else {
+            val esq = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            esq.addView(peso(carroView(), 0.9f, false))
+            esq.addView(peso(linha(cTemp, cRpm, cVel), 0.5f, false))
+            esq.addView(peso(linha(cBat, cTrip, cCons), 0.5f, false))
+            meio.addView(peso(esq, 1f, true))
+            meio.addView(peso(criarMapa(), 1f, true))
+        }
         root.addView(meio, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
 
         val apps = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -101,20 +159,26 @@ class MainActivity : Activity() {
         midia.addView(peso(botao("Próxima") { tecla(KeyEvent.KEYCODE_MEDIA_NEXT) }, 1f, true))
         root.addView(midia, LinearLayout.LayoutParams(MATCH_PARENT, dp(64)))
         setContentView(root)
+
+        ultimosDados?.let { exibir(it) }
+        cTrip.set(km)
+        if (modoMapa) iniciarLocalizacao()
     }
 
-    private fun mudarStatus(s: String) {
-        status.text = s
-        status.setTextColor(if (s.contains("conectado") && !s.contains("des")) Color.parseColor("#3FE08F") else suave)
-    }
+    private fun corStatus(s: String) = if (s.contains("conectado") && !s.contains("des")) verde else suave
 
-    private fun atualizar(d: Dados) {
-        gTemp.accent = if ((d.temp ?: 0f) > 105f) Color.parseColor("#FF5A5A") else ciano
-        gTemp.set(d.temp); gRpm.set(d.rpm); gVel.set(d.vel); gBat.set(d.volts); gCons.set(consumo(d))
+    private fun mudarStatus(s: String) { statusAtual = s; status.text = s; status.setTextColor(corStatus(s)) }
+
+    private fun acumular(d: Dados) {
         val agora = System.currentTimeMillis()
         if (ultimo > 0) km += (d.vel ?: 0f) * (agora - ultimo) / 3600000f
         ultimo = agora
-        viagem.text = "Trajeto: " + String.format("%.1f", km).replace('.', ',') + " km"
+    }
+
+    private fun exibir(d: Dados) {
+        ultimosDados = d
+        cTemp.accent = if ((d.temp ?: 0f) > 105f) Color.parseColor("#FF5A5A") else Color.WHITE
+        cTemp.set(d.temp); cRpm.set(d.rpm); cVel.set(d.vel); cBat.set(d.volts); cCons.set(consumo(d)); cTrip.set(km)
     }
 
     private fun consumo(d: Dados): Float? {
@@ -133,6 +197,53 @@ class MainActivity : Activity() {
         return (vel / litrosPorHora).coerceIn(0f, 50f)
     }
 
+    // ---------- mapa e localização ----------
+    private fun criarMapa(): MapView {
+        val m = MapView(this)
+        m.setTileSource(TileSourceFactory.MAPNIK)
+        m.setMultiTouchControls(true)
+        m.overlayManager.tilesOverlay.setColorFilter(TilesOverlay.INVERT_COLORS)
+        m.controller.setZoom(4.0)
+        m.controller.setCenter(GeoPoint(-15.78, -47.93))
+        val mk = Marker(m)
+        mk.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+        mk.isEnabled = false
+        m.overlays.add(mk)
+        mapa = m; marcador = mk
+        return m
+    }
+
+    private fun posicao(l: Location) {
+        val m = mapa ?: return
+        val p = GeoPoint(l.latitude, l.longitude)
+        marcador?.position = p
+        marcador?.isEnabled = true
+        if (!zoomFeito) { m.controller.setZoom(16.0); zoomFeito = true }
+        m.controller.animateTo(p)
+        m.invalidate()
+    }
+
+    private fun iniciarLocalizacao() {
+        if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), 2); return
+        }
+        val l = getSystemService(LOCATION_SERVICE) as LocationManager
+        lm = l
+        try {
+            for (prov in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
+                if (l.isProviderEnabled(prov)) {
+                    l.requestLocationUpdates(prov, 1000L, 0f, ouvinte)
+                    l.getLastKnownLocation(prov)?.let { posicao(it) }
+                }
+            }
+        } catch (e: Exception) {
+            Toast.makeText(this, "Não foi possível obter a localização", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun pararLocalizacao() { try { lm?.removeUpdates(ouvinte) } catch (e: Exception) {} }
+
+    // ---------- apps, música, OBD2 ----------
     private fun abrirApp(pkg: String) {
         val i = packageManager.getLaunchIntentForPackage(pkg)
         if (i != null) startActivity(i) else Toast.makeText(this, "App não instalado", Toast.LENGTH_SHORT).show()
@@ -177,8 +288,13 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) escolherAdaptador()
+        if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            if (requestCode == 1) escolherAdaptador() else if (requestCode == 2) iniciarLocalizacao()
+        }
     }
+
+    override fun onResume() { super.onResume(); mapa?.onResume() }
+    override fun onPause() { mapa?.onPause(); super.onPause() }
 
     @Suppress("DEPRECATION")
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -191,5 +307,5 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onBackPressed() { /* launcher: não fecha */ }
 
-    override fun onDestroy() { obd.stop(); super.onDestroy() }
+    override fun onDestroy() { obd.stop(); pararLocalizacao(); mapa?.onDetach(); super.onDestroy() }
 }

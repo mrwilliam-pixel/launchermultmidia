@@ -1,0 +1,9 @@
+COMO GERAR O APK (sem instalar nada)
+1. Crie uma conta gratuita em github.com e um repositório novo (pode ser privado).
+2. Extraia este zip e envie TODO o conteúdo para o repositório (Add file > Upload files).
+   Importante: a pasta oculta ".github" também precisa ir junto.
+3. Abra a aba "Actions". A compilação roda sozinha (3 a 6 minutos).
+4. Clique na execução concluída e baixe "MeuPainel-apk" no final da página.
+5. Extraia o zip baixado, copie o .apk para um pendrive e instale na multimídia.
+6. Aperte o botão Home da multimídia e escolha "Meu Painel" como launcher padrão.
+Se a compilação falhar, copie a mensagem de erro da aba Actions e mande para o Claude.

@@ -19,6 +19,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextClock
@@ -26,6 +27,8 @@ import android.widget.TextView
 import android.widget.Toast
 import org.osmdroid.config.Configuration as OsmConfig
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.tileprovider.cachemanager.CacheManager
+import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
@@ -61,6 +64,8 @@ class MainActivity : Activity() {
     private var km = 0f
     private var ultimo = 0L
     private var mapa: MapView? = null
+    private var cTempMapa: MetricCard? = null
+    private var cVelMapa: MetricCard? = null
     private var marcador: Marker? = null
     private var zoomFeito = false
     private var lm: LocationManager? = null
@@ -99,14 +104,15 @@ class MainActivity : Activity() {
         super.onCreate(b)
         OsmConfig.getInstance().apply {
             userAgentValue = packageName
-            osmdroidBasePath = File(cacheDir, "osm")
-            osmdroidTileCache = File(cacheDir, "osm/tiles")
+            osmdroidBasePath = File(filesDir, "osm")
+            setExpirationOverrideDuration(31536000000L)
+            osmdroidTileCache = File(filesDir, "osm/tiles")
         }
         montar()
     }
 
     private fun montar() {
-        pararLocalizacao(); mapa?.onDetach(); mapa = null; marcador = null; zoomFeito = false
+        pararLocalizacao(); mapa?.onDetach(); mapa = null; marcador = null; zoomFeito = false; cTempMapa = null; cVelMapa = null
         cTemp = card("Motor", "°C", 0); cRpm = card("Giro", "rpm", 0); cVel = card("Velocidade", "km/h", 0)
         cBat = card("Bateria", "V", 1); cTrip = card("Trajeto hoje", "km", 1); cCons = card("Consumo", "km/L", 1)
 
@@ -123,6 +129,7 @@ class MainActivity : Activity() {
         })
         topo.addView(LinearLayout(this).apply {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            if (modoMapa) addView(botao("Baixar mapa") { baixarRegiao() })
             addView(botao(if (modoMapa) "Painel" else "Mapa") { modoMapa = !modoMapa; montar() })
             addView(botao("Conectar OBD2") { escolherAdaptador() })
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
@@ -142,7 +149,16 @@ class MainActivity : Activity() {
             esq.addView(peso(linha(cTemp, cRpm, cVel), 0.5f, false))
             esq.addView(peso(linha(cBat, cTrip, cCons), 0.5f, false))
             meio.addView(peso(esq, 1f, true))
-            meio.addView(peso(criarMapa(), 1f, true))
+            val painelMapa = FrameLayout(this)
+            painelMapa.addView(criarMapa(), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            val tm = card("Motor", "°C", 0); val vm = card("Velocidade", "km/h", 0)
+            cTempMapa = tm; cVelMapa = vm
+            painelMapa.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(tm, LinearLayout.LayoutParams(dp(170), dp(78)).also { it.setMargins(dp(8), dp(8), dp(8), 0) })
+                addView(vm, LinearLayout.LayoutParams(dp(170), dp(78)).also { it.setMargins(dp(8), dp(6), dp(8), 0) })
+            }, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.START))
+            meio.addView(peso(painelMapa, 1f, true))
         }
         root.addView(meio, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
 
@@ -179,6 +195,8 @@ class MainActivity : Activity() {
         ultimosDados = d
         cTemp.accent = if ((d.temp ?: 0f) > 105f) Color.parseColor("#FF5A5A") else Color.WHITE
         cTemp.set(d.temp); cRpm.set(d.rpm); cVel.set(d.vel); cBat.set(d.volts); cCons.set(consumo(d)); cTrip.set(km)
+        cTempMapa?.let { it.accent = cTemp.accent; it.set(d.temp) }
+        cVelMapa?.set(d.vel)
     }
 
     private fun consumo(d: Dados): Float? {
@@ -239,6 +257,29 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             Toast.makeText(this, "Não foi possível obter a localização", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    // Salva no aparelho o mapa ao redor do centro da tela (uns 15 km), para usar sem internet depois
+    private fun baixarRegiao() {
+        val m = mapa ?: return
+        if (m.zoomLevelDouble < 9.0) {
+            Toast.makeText(this, "Aproxime o mapa da sua região (ou espere o GPS) e toque de novo", Toast.LENGTH_LONG).show(); return
+        }
+        val c = m.mapCenter
+        val dLat = 0.14
+        val dLon = 0.14 / Math.cos(Math.toRadians(c.latitude)).coerceAtLeast(0.2)
+        val box = BoundingBox(c.latitude + dLat, c.longitude + dLon, c.latitude - dLat, c.longitude - dLon)
+        val cm = CacheManager(m)
+        val total = cm.possibleTilesInArea(box, 10, 15)
+        if (total > 6000) { Toast.makeText(this, "Área grande demais", Toast.LENGTH_LONG).show(); return }
+        Toast.makeText(this, "Baixando o mapa da região (" + total + " peças)...", Toast.LENGTH_LONG).show()
+        cm.downloadAreaAsync(this, box, 10, 15, object : CacheManager.CacheManagerCallback {
+            override fun onTaskComplete() { Toast.makeText(this@MainActivity, "Mapa salvo: funciona sem internet", Toast.LENGTH_LONG).show() }
+            override fun onTaskFailed(errors: Int) { Toast.makeText(this@MainActivity, "Falha ao baixar: confira a internet", Toast.LENGTH_LONG).show() }
+            override fun updateProgress(progress: Int, currentZoomLevel: Int, zoomMin: Int, zoomMax: Int) {}
+            override fun downloadStarted() {}
+            override fun setPossibleTilesInArea(total: Int) {}
+        })
     }
 
     private fun pararLocalizacao() { try { lm?.removeUpdates(ouvinte) } catch (e: Exception) {} }

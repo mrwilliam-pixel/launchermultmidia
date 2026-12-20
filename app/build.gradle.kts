@@ -9,8 +9,8 @@ android {
         applicationId = "com.meucarro.launcher"
         minSdk = 21
         targetSdk = 33
-        versionCode = 2
-        versionName = "0.2"
+        versionCode = 3
+        versionName = "0.3"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
